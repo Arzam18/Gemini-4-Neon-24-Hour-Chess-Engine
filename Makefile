@@ -15,6 +15,9 @@ SOURCES := source/src/bitboard.cpp source/src/zobrist.cpp source/src/position.cp
 	source/src/uci.cpp source/src/main.cpp source/src/nnue_embed.S
 NETWORK := source/data/gen5_4x768_65m.nnue
 OUTPUT := release/Gemini4Neonchess24hrs-arm64-android-neon
+# Link libc++ into the executable so DroidFish does not need a separate
+# libc++_shared.so beside the engine. Also request Android 16 KB ELF pages.
+ANDROID_LDFLAGS ?= -static-libstdc++ -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384
 
 .PHONY: android-arm64
 android-arm64:
@@ -23,4 +26,4 @@ android-arm64:
 	@test -s "$(NETWORK)" || (echo "Missing champion NNUE network: $(NETWORK)" >&2; exit 1)
 	@mkdir -p source/data release
 	@cp -f "$(NETWORK)" source/data/current.nnue
-	$(ANDROID_CXX) $(CXXFLAGS_COMMON) $(SOURCES) -fPIE -pie -o $(OUTPUT)
+	$(ANDROID_CXX) $(CXXFLAGS_COMMON) $(SOURCES) -fPIE -pie $(ANDROID_LDFLAGS) -o $(OUTPUT)

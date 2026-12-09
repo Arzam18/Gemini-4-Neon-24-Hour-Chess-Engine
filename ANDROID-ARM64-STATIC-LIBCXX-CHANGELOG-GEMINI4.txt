@@ -1,0 +1,28 @@
+Gemini 4 Neon — Android ARM64 static C++ runtime fix
+
+Problem
+DroidFish failed to start the engine because the executable had a DT_NEEDED
+entry for libc++_shared.so, which was not available in the engine launch
+environment.
+
+Changes
+- Added -static-libstdc++ to the Android final link flags. With Android NDK
+  Clang this selects the static libc++ archive (-Bstatic -lc++), avoiding the
+  libc++_shared.so runtime dependency.
+- Added 16 KB maximum/common ELF page-size linker options.
+- Expanded the Android workflow to verify AArch64 PIE, /system/bin/linker64,
+  16 KB LOAD alignment, absence of libc++_shared.so, and NEON vector code.
+- Updated README Android build documentation.
+- Kept the existing NEON implementation, software PEXT, engine logic, and
+  embedded NNUE network unchanged.
+
+DotProd
+Not enabled. The current NNUE uses 16-bit weights and accumulators. A signed
+int8 DotProd path would require a separate quantized/packed implementation and
+bit-exact validation, so the ARMv8-A NEON build is retained.
+
+Verification limitations
+The NDK is not installed in the editing environment, so a full Android cross
+build and DroidFish runtime test remain pending. The workflow checks the
+Android Clang driver's static-runtime selection before building, and performs
+ELF and dependency checks on the produced binary.

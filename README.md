@@ -79,7 +79,12 @@ make android-arm64
 ```
 
 The target embeds `source/data/gen5_4x768_65m.nnue` and writes
-`release/Gemini4Neonchess24hrs-arm64-android-neon`.
+`release/Gemini4Neonchess24hrs-arm64-android-neon`. Android links the C++
+runtime statically (`libc++_static`), so the executable does not require a
+separate `libc++_shared.so` beside the engine when launched by DroidFish. The
+workflow verifies that `libc++_shared.so` is absent from the ELF dependencies
+and checks AArch64 PIE format, Android's linker, 16 KB load-segment alignment,
+and emitted NEON instructions.
 
 **ARM DotProd is not enabled.** The current NNUE uses 16-bit weights and
 accumulators, while the optional DotProd instructions operate on 8-bit lanes.

@@ -15,10 +15,18 @@ on:
       - 'Makefile'
       - '.github/workflows/android.yml'
 
+permissions:
+  contents: read
+
+concurrency:
+  group: gemini4-android-neon-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
-    name: Android ARM64 NEON
+    name: Android ARM64 NEON (static libc++)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
@@ -29,34 +37,115 @@ jobs:
           accept-android-sdk-licenses: true
           packages: platform-tools
 
-      - name: Install Android NDK
+      - name: Install Android NDK r27c
+        shell: bash
         run: |
+          set -euo pipefail
           sdkmanager --install "ndk;27.2.12479018"
           echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_ROOT=$ANDROID_SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
-      - name: Verify Android NDK
+      - name: Verify Android NDK and C++ runtime options
+        shell: bash
         run: |
-          test -x "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang++"
-          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang++" --version
+          set -euo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CXX="$TOOLCHAIN/aarch64-linux-android24-clang++"
+          READELF="$TOOLCHAIN/llvm-readelf"
+          OBJDUMP="$TOOLCHAIN/llvm-objdump"
+          test -x "$CXX"
+          test -x "$READELF"
+          test -x "$OBJDUMP"
+          "$CXX" --version
+          # Confirm that the Android Clang driver selects static libc++.
+          printf 'int main() { return 0; }\n' > /tmp/runtime-probe.cpp
+          "$CXX" -static-libstdc++ -### /tmp/runtime-probe.cpp -o /tmp/runtime-probe 2> /tmp/runtime-link.txt
+          grep -q -- '-lc++' /tmp/runtime-link.txt
+          grep -q -- '-Bstatic' /tmp/runtime-link.txt
+          if grep -q 'libc++_shared' /tmp/runtime-link.txt; then
+            echo 'Static C++ runtime probe unexpectedly references libc++_shared' >&2
+            exit 1
+          fi
 
       - name: Verify bundled NNUE network
+        shell: bash
         run: |
+          set -euo pipefail
           test -s source/data/gen5_4x768_65m.nnue
           echo "NNUE network present: $(stat -c '%s bytes' source/data/gen5_4x768_65m.nnue)"
+          sha256sum source/data/gen5_4x768_65m.nnue
 
       - name: Build Android ARM64 NEON engine
-        run: make android-arm64
-
-      - name: Verify Android binary
+        shell: bash
         run: |
-          test -s release/Gemini4Neonchess24hrs-arm64-android-neon
-          file release/Gemini4Neonchess24hrs-arm64-android-neon
-          readelf -h release/Gemini4Neonchess24hrs-arm64-android-neon | grep -E 'Class:|Machine:'
+          set -euo pipefail
+          make android-arm64
+
+      - name: Verify Android executable and dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN=release/Gemini4Neonchess24hrs-arm64-android-neon
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          READELF="$TOOLCHAIN/llvm-readelf"
+          OBJDUMP="$TOOLCHAIN/llvm-objdump"
+          test -s "$BIN"
+          file "$BIN"
+
+          "$READELF" -h "$BIN" > /tmp/elf-header.txt
+          grep -q 'AArch64' /tmp/elf-header.txt
+          grep -q 'DYN' /tmp/elf-header.txt
+
+          "$READELF" -lW "$BIN" > /tmp/program-headers.txt
+          grep -q '/system/bin/linker64' /tmp/program-headers.txt
+          mapfile -t load_alignments < <(awk '$1 == "LOAD" { print $NF }' /tmp/program-headers.txt)
+          if (( ${#load_alignments[@]} == 0 )); then
+            echo 'No LOAD segments found in executable' >&2
+            exit 1
+          fi
+          for alignment in "${load_alignments[@]}"; do
+            if (( alignment < 0x4000 )); then
+              echo "LOAD segment alignment is below 16 KB: $alignment" >&2
+              exit 1
+            fi
+          done
+
+          "$READELF" -dW "$BIN" | tee /tmp/dynamic-dependencies.txt
+          if grep -Fq 'libc++_shared.so' /tmp/dynamic-dependencies.txt; then
+            echo 'ERROR: executable still depends on libc++_shared.so' >&2
+            exit 1
+          fi
+
+          "$OBJDUMP" -d "$BIN" > /tmp/disassembly.txt
+          if ! grep -Eq '\b(add|sub|saddl|ssubl|smlal|mul)[[:space:]]+v[0-9]+' /tmp/disassembly.txt; then
+            echo 'No expected AArch64 NEON vector arithmetic found in executable' >&2
+            exit 1
+          fi
+
+          echo 'Verified: AArch64 PIE, Android linker, 16 KB LOAD alignment, no libc++_shared.so, NEON instructions.'
+
+      - name: Generate checksums and build information
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          {
+            echo 'Engine: Gemini 4 Neon chess 24hrs'
+            echo 'Target: Android ARM64 / AArch64 baseline NEON'
+            echo 'NDK: 27.2.12479018'
+            echo 'Android API: 24'
+            echo 'C++ runtime: libc++ statically linked'
+            echo 'NNUE: gen5_4x768_65m.nnue embedded'
+            echo 'DotProd: not enabled (16-bit NNUE weights/accumulators)'
+          } > release/BUILD-INFO.txt
+          sha256sum release/Gemini4Neonchess24hrs-arm64-android-neon > release/SHA256SUMS
 
       - name: Upload Android ARM64 engine
         uses: actions/upload-artifact@v4
         with:
-          name: Gemini4Neon-Android-ARM64-NEON
-          path: release/Gemini4Neonchess24hrs-arm64-android-neon
+          name: Gemini4Neon-Android-ARM64-NEON-Static-libcxx
+          path: |
+            release/Gemini4Neonchess24hrs-arm64-android-neon
+            release/BUILD-INFO.txt
+            release/SHA256SUMS
           if-no-files-found: error
+          retention-days: 90

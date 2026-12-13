@@ -1,0 +1,22 @@
+Clever Girl 2.1 Android ELF target fix
+
+Replace these two files at their exact paths:
+  clever/Makefile
+  clever/build-android.sh
+
+Cause:
+The failed run's tbprobe.c command explicitly used --target=aarch64-linux-android24,
+but the C++ command printed by Make did not. That meant the C++ link step was
+not explicitly pinned to the Android AArch64 target.
+
+Fix:
+- Added ANDROID_TARGET_FLAGS to the Makefile and applied it to every C and C++
+  compile/link recipe.
+- The build script now passes the target flag as a dedicated Make variable:
+  --target=aarch64-linux-android24.
+- It validates compiler feature macros using the same explicit target flag.
+- It checks build/clever-girl2 with NDK llvm-readelf before copying it into dist.
+  Host-architecture outputs are rejected before packaging.
+
+No engine algorithm, NNUE format, search/evaluation, or UCI logic is changed.
+The existing two variants remain ARMv8-A NEON baseline and ARMv8.2-A DotProd.

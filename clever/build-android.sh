@@ -14,16 +14,15 @@ if [[ -z "$NDK_ROOT" ]]; then
     fi
     NDK_ROOT="$SDK_ROOT/ndk/$NDK_VERSION"
 fi
-
 HOST_TAG="${ANDROID_NDK_HOST_TAG:-linux-x86_64}"
 TOOLCHAIN="$NDK_ROOT/toolchains/llvm/prebuilt/$HOST_TAG"
 BIN="$TOOLCHAIN/bin"
-CC="$BIN/clang --target=aarch64-linux-android24"
-CXX="$BIN/clang++ --target=aarch64-linux-android24"
+CC="$BIN/clang"
+CXX="$BIN/clang++"
+ANDROID_TARGET_FLAGS="--target=aarch64-linux-android24"
 OBJDUMP="$BIN/llvm-objdump"
 READELF="$BIN/llvm-readelf"
 export PATH="$BIN:$PATH"
-
 if [[ ! -x "$BIN/clang" || ! -x "$BIN/clang++" ]]; then
     echo "ERROR: Android NDK toolchain not found at: $TOOLCHAIN" >&2
     exit 1
@@ -48,7 +47,6 @@ python3 - "$ROOT/default.bin" <<'PYNET'
 import pathlib
 import struct
 import sys
-
 network = pathlib.Path(sys.argv[1]).read_bytes()
 expected_size = 25_309_732
 expected_marker = 0x44454538
@@ -73,12 +71,15 @@ build_variant() {
     local require_dotprod="$3"
 
     echo "==> Building $name ($arch)"
+    echo "    C compiler:   $CC $ANDROID_TARGET_FLAGS"
+    echo "    C++ compiler: $CXX $ANDROID_TARGET_FLAGS"
 
-    # Verify the compiler target and feature macros before compiling the engine.
+    # Verify the C++ compiler really targets Android AArch64 and exposes the
+    # requested SIMD features before invoking Make.
     local macros
-    macros="$(printf '\n' | $CXX -dM -E -x c++ -march="$arch" -)"
+    macros="$(printf '\n' | "$CXX" $ANDROID_TARGET_FLAGS -dM -E -x c++ -march="$arch" -)"
     if ! grep -q '^#define __aarch64__ 1$' <<<"$macros"; then
-        echo "ERROR: Compiler is not targeting AArch64." >&2
+        echo "ERROR: C++ compiler is not targeting AArch64." >&2
         exit 1
     fi
     if ! grep -q '^#define __ARM_NEON' <<<"$macros"; then
@@ -95,23 +96,34 @@ build_variant() {
         ARCH="$arch" \
         CC="$CC" \
         CXX="$CXX" \
+        ANDROID_TARGET_FLAGS="$ANDROID_TARGET_FLAGS" \
         LDFLAGS="-static-libstdc++"
 
-    local output="dist/$name"
-    cp build/clever-girl2 "$output"
-    chmod 755 "$output"
-
-    "$READELF" -h "$output" | grep -q 'AArch64' || {
-        echo "ERROR: $output is not an AArch64 ELF." >&2
+    # Validate the build-directory executable BEFORE copying it into dist.
+    # This catches host-architecture output at the source of the packaging step.
+    local built="build/clever-girl2"
+    if [[ ! -s "$built" ]]; then
+        echo "ERROR: Make did not produce $built." >&2
         exit 1
-    }
+    fi
+    local elf_header
+    elf_header="$("$READELF" -h "$built")"
+    if ! grep -Eq 'Machine:[[:space:]]+AArch64' <<<"$elf_header"; then
+        echo "ERROR: $built is not an AArch64 ELF; refusing to package it." >&2
+        "$READELF" -h "$built" >&2 || true
+        exit 1
+    fi
+
+    local output="dist/$name"
+    cp "$built" "$output"
+    chmod 755 "$output"
 
     if "$READELF" -d "$output" 2>/dev/null | grep -q 'libc++_shared.so'; then
         echo "ERROR: $output unexpectedly depends on libc++_shared.so." >&2
         exit 1
     fi
-
-    local disassembly="$(mktemp)"
+    local disassembly
+    disassembly="$(mktemp)"
     "$OBJDUMP" -d "$output" > "$disassembly"
     if [[ "$require_dotprod" == "yes" ]]; then
         if ! grep -Eiq '(^|[[:space:]])sdot([[:space:]]|$)' "$disassembly"; then

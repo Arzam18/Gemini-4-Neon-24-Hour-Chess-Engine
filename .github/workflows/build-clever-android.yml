@@ -1,0 +1,62 @@
+name: Build Clever Girl 2 Android ARM64
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ANDROID_NDK_VERSION: 27.2.12479018
+
+jobs:
+  build-android:
+    name: Android Bionic ARM64 NEON and DotProd
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout host repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java for Android SDK tools
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install xxd
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xxd
+
+      - name: Set up Android NDK r27c
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools ndk;27.2.12479018'
+
+      - name: Verify Clever source and NNUE network
+        run: |
+          test -f clever/Makefile
+          test -f clever/src/main.cpp
+          test -f clever/src/nnue.cpp
+          test -f clever/src/fathom/tbprobe.c
+          if [[ ! -f clever/default.bin ]]; then
+            echo '::error::Missing clever/default.bin. Put the NNUE network directly inside clever/, not in a nets/ subfolder.'
+            exit 1
+          fi
+
+      - name: Build ARM64 NEON and DotProd executables
+        env:
+          BUILD_JOBS: '2'
+        run: bash clever/build-android.sh
+
+      - name: Upload Android executables
+        uses: actions/upload-artifact@v4
+        with:
+          name: clever-girl2-android-arm64
+          path: |
+            clever/dist/clever-girl2-arm64-neon
+            clever/dist/clever-girl2-arm64-dotprod
+            clever/dist/build-info.txt
+          if-no-files-found: error
+          compression-level: 0
